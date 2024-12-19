@@ -81,7 +81,10 @@ $TSHARK -otls.keylog_file:$KEYLOGFILE -q -r $dump.$ext -Y "ip.addr==$ip" -T fiel
     | sed "s/\([0-9]\{1,9\}\)[[:space:]]\{1,9\}\([0-9,]\{1,29\}\)/$ip: Frame: \1\t\2/"
 echo "The above are the IP, the frame number and the chain of certificates lengths."
 echo "Next, we will create the list of frame numbers at which to extract the certs."
-#read NOP
+read NOP
+if [ -e "${dump}_${ip}_frames.txt" ] && [ -s "${dump}_${ip}_frames.txt" ]; then
+    cp -iav ${dump}_${ip}_frames.txt ${dump}_${ip}_frames.txt.prev
+fi
 $TSHARK -otls.keylog_file:$KEYLOGFILE -q -r $dump.$ext -Y "ip.addr==$ip" -T fields \
     -e 'frame.number' -e 'tls.handshake.certificate_length' \
     | grep '[[:print:]]' | grep ',' \
@@ -90,14 +93,16 @@ $TSHARK -otls.keylog_file:$KEYLOGFILE -q -r $dump.$ext -Y "ip.addr==$ip" -T fiel
 if [ ! -s "${dump}_${ip}_frames.txt" ]; then
     ls -l ${dump}_${ip}_frames.txt
      rm -v ${dump}_${ip}_frames.txt
-    echo "Apparently no certs fot $ip in $dump.$ext. Exiting."
+    echo "Apparently no certs for $ip in $dump.$ext. Exiting."
     exit 0
 fi
-    cat_ls_file ${dump}_${ip}_frames.txt
-echo "We will now form queries by frame number to extract certs."
-#read NOP
+if ( diff ${dump}_${ip}_frames.txt.prev ${dump}_${ip}_frames.txt ); then
+    mv -v ${dump}_${ip}_frames.txt.prev ${dump}_${ip}_frames.txt
+fi
+cat_ls_file ${dump}_${ip}_frames.txt
+> ${dump}_${ip}_frames_certs_list.txt
 for fr in $(<${dump}_${ip}_frames.txt); do
-    echo -n "$fr ";
+    #echo -n "$fr ";
     if [ -e "${dump}_${ip}_${fr}_certs.bin" ] && [ -s "${dump}_${ip}_${fr}_certs.bin" ]; then
         ls -l ${dump}_${ip}_${fr}_certs.bin
         echo "${dump}_${ip}_${fr}_certs.bin " >> ${dump}_${ip}_frames_certs_list.txt
@@ -111,11 +116,37 @@ else
     cont=""
 fi
 if [ "X${cont}" != "X" ]; then
-    ask "Do the above listed cert files (again)?"
+    for cert_multi in $(<${dump}_${ip}_frames_certs_list.txt); do
+        #echo $cert_multi
+        #echo $cert_multi |sed 's/\.bin//'|sed 's/certs/cert/'
+        cert=$(echo $cert_multi |sed 's/\.bin//'|sed 's/certs/cert/')
+        echo \$cert: $cert
+        ls -l $cert_multi
+        if [ -e "$cert.bin" -a "$cert-p1.bin" ]; then
+            ls -l $cert.bin $cert-p?.bin
+        else
+            echo -e "\t\t\t $cert.bin and \n\t\t\t$cert-pN.bin non extant"
+        fi
+    done
+fi
+if [ -e "${dump}_${ip}_frames_certs_list.txt" ]; then rm ${dump}_${ip}_frames_certs_list.txt; fi
+read NOP
+if [ -e "${dump}_${ip}_certs_do.txt" -a -s "${dump}_${ip}_certs_do.txt" ]; then
+    cat_ls_file ${dump}_${ip}_certs_do.txt
+    echo "Pls. take note which certs files previously differed and needed to be worked!"
+else
+    echo -e "\t\t\t ${dump}_${ip}_certs_do.txt non extant"
+fi
+read NOP
+if [ "X${cont}" != "X" ]; then
+    echo "Do the above listed cert files again?"
+    echo "(choice is only all or nothing)"
+    ask "'n' will exit the script"
     if [ "$?" == 0 ]; then
         export DO_CERT_FILES=y
     else
         echo "Keeping and not doing again the above listed cert files."
+        exit 0
     fi
 else
     # in case a single one $fr to work in a PCAP
@@ -123,10 +154,13 @@ else
 fi
 echo \$DO_CERT_FILES: $DO_CERT_FILES
 read NOP
+echo "We will now form queries by frame number to extract certs."
+read NOP
 if [ "$DO_CERT_FILES" == "y" ]; then
     for fr in $(<${dump}_${ip}_frames.txt); do
         echo $fr;
-        $TSHARK -otls.keylog_file:$KEYLOGFILE -q -r $dump.$ext -Y "ip.addr==$ip&&frame.number==$fr" -T fields \
+        $TSHARK -otls.keylog_file:$KEYLOGFILE -q -r $dump.$ext -Y \
+            "ip.addr==$ip&&frame.number==$fr" -T fields \
             -e 'tls.handshake.certificate' \
             | xxd -r -p > ${dump}_${ip}_${fr}_certs.bin
         ls -l ${dump}_${ip}_${fr}_certs.bin
@@ -136,7 +170,7 @@ fi
 echo "We have these to (possibly) extract single certs from:"
 cat_ls_file  ${dump}_${ip}_fr_certs.txt
 read NOP
-echo "But we'll only extract single certs if they don't differ from previous listed frame certs."
+echo "We'll only extract single certs if they don't differ from previous listed frame certs."
 if [ -e "${dump}_${ip}_certs_do.txt" ] && [ -s "${dump}_${ip}_certs_do.txt" ]; then
     ls -l ${dump}_${ip}_certs_do.txt
     ask "Not keep but do again?"
@@ -167,7 +201,7 @@ if [ ! -e "${dump}_${ip}_certs_do.txt" ] || [ ! -s "${dump}_${ip}_certs_do.txt" 
         #read NOP
     done  
 fi
-echo "So the certs to analyze are only these:"
+echo "So the certs to analyze is/are only:"
 cat_ls_file ${dump}_${ip}_certs_do.txt
 ls -l $(<${dump}_${ip}_certs_do.txt)
 read NOP
